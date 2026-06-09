@@ -197,3 +197,21 @@ class ConsumptionCreateSerializer(serializers.Serializer):
 class WalletActionSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=[('freeze', '冻结'), ('unfreeze', '解冻')])
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class TransferCreateSerializer(serializers.Serializer):
+    to_username = serializers.CharField(max_length=150)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    remark = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate_to_username(self, value):
+        if not User.objects.filter(username=value).exists():
+            raise serializers.ValidationError('对方用户不存在。')
+        return value
+
+    def validate(self, attrs):
+        request = self.context['request']
+        if request.user.username == attrs['to_username']:
+            raise serializers.ValidationError({'to_username': '不能向自己转账。'})
+        attrs['to_user'] = User.objects.get(username=attrs['to_username'])
+        return attrs
