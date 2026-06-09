@@ -19,6 +19,7 @@ from billing.serializers import (
     RechargeOrderReviewSerializer,
     RechargeOrderSerializer,
     RechargeRecordSerializer,
+    TransferCreateSerializer,
     WalletActionSerializer,
     WalletSerializer,
 )
@@ -248,3 +249,20 @@ class WalletLogListAPIView(APIView):
             queryset = queryset.filter(change_type=change_type)
 
         return Response(BalanceChangeLogSerializer(queryset[:300], many=True).data)
+
+
+class TransferCreateAPIView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        role = getattr(request.user.profile, 'role', Profile.ROLE_STUDENT)
+        if role != Profile.ROLE_STUDENT:
+            return Response({'detail': '仅学生可进行转账操作。'}, status=status.HTTP_403_FORBIDDEN)
+
+        serializer = TransferCreateSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        result = serializer.save()
+        return Response({
+            'transfer_no': result['transfer_no'],
+            'balance': result['from_balance'],
+        })
