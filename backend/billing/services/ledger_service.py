@@ -25,6 +25,10 @@ class LedgerService:
         return f'RC{timezone.now().strftime("%Y%m%d%H%M%S")}{uuid4().hex[:6].upper()}'
 
     @staticmethod
+    def _next_transfer_no() -> str:
+        return f'TF{timezone.now().strftime("%Y%m%d%H%M%S")}{uuid4().hex[:6].upper()}'
+
+    @staticmethod
     def _create_balance_log(
         *,
         wallet: Wallet,
@@ -261,3 +265,73 @@ class LedgerService:
         )
 
         return record
+
+    @staticmethod
+    @transaction.atomic
+    def transfer(from_user, to_user, amount: Decimal, remark: str = ''):
+        amount = LedgerService._money(amount)
+        if amount <= 0:
+            raise ValidationError('转账金额必须大于 0。')
+
+        if from_user.id == to_user.id:
+            raise ValidationError('不能向自己转账。')
+
+        from_wallet, _ = Wallet.objects.select_for_update().get_or_create(user=from_user)
+        to_wallet, _ = Wallet.objects.select_for_update().get_or_create(user=to_user)
+
+        if from_wallet.is_frozen:
+            raise ValidationError('您的账户已冻结，无法转账。')
+        if to_wallet.is_frozen:
+            raise ValidationError('对方账户已冻结，无法接收转账。')
+
+        if from_wallet.balance < amount:
+            raise ValidationError('余额不足，无法完成转账。')
+
+        transfer_no = LedgerService._next_transfer_no()
+
+        from_balance_before = from_wallet.balance
+        from_wallet.balance = LedgerService._money(from_wallet.balance - amount)
+        from_wallet.save(update_fields=['balance', 'updated_at'])
+
+        to_balance_before = to_wallet.balance
+        to_wallet.balance = LedgerService._money(to_wallet.balance + amount)
+        to_wallet.save(update_fields=['balance', 'updated_at'])
+
+        from_remark = remark or f'转账给 {to_user.username}'
+        to_remark = remark or f'来自 {from_user.username} 的转账'
+
+        LedgerService._create_balance_log(
+            wallet=from_wallet,
+            change_type=BalanceChangeLog.TYPE_TRANSFER_OUT,
+            amount_delta=LedgerService._money(-amount),
+            balance_before=from_balance_before,
+            balance_after=from_wallet.balance,
+            operator=from_user.username,
+            related_order_no=transfer_no,
+            remark=from_remark,
+        )
+
+        LedgerService._create_balance_log(
+            wallet=to_wallet,
+            change_type=BalanceChangeLog.TYPE_TRANSFER_IN,
+            amount_delta=amount,
+            balance_before=to_balance_before,
+            balance_after=to_wallet.balance,
+            operator=from_user.username,
+            related_order_no=transfer_no,
+            remark=to_remark,
+        )
+
+        NotificationService.create_user_notification(
+            user=to_user,
+            title='收到转账',
+            content=f'{from_user.username} 向您转账 ¥{amount}，转账单号 {transfer_no}。',
+            notice_type='system',
+        )
+
+        return {
+            'transfer_no': transfer_no,
+            'from_balance': from_wallet.balance,
+            'to_balance': to_wallet.balance,
+            'amount': amount,
+        }
