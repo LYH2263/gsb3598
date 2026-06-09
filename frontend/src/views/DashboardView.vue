@@ -27,6 +27,12 @@ const orderForm = reactive({
   submit_remark: '',
 })
 
+const transferForm = reactive({
+  to_username: '',
+  amount: null,
+  remark: '',
+})
+
 const orderFilters = reactive({
   status: '',
   user_id: '',
@@ -82,6 +88,16 @@ const orderStatusMap = {
 const categoryMap = {
   water: '水费',
   electricity: '电费',
+}
+
+const changeTypeMap = {
+  recharge: '充值入账',
+  consumption: '消费扣费',
+  freeze: '账户冻结',
+  unfreeze: '账户解冻',
+  adjust: '余额调整',
+  transfer_out: '转账转出',
+  transfer_in: '转账转入',
 }
 
 function formatMoney(value) {
@@ -144,6 +160,38 @@ async function submitRechargeOrder() {
     orderForm.amount = null
     orderForm.submit_remark = ''
     await Promise.all([loadOrders(), loadDashboard(), loadNotifications()])
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function submitTransfer() {
+  if (!transferForm.to_username?.trim()) {
+    ElNotification({ title: '转账失败', message: '请输入收款方用户名。', type: 'warning' })
+    return
+  }
+  if (!transferForm.amount || Number(transferForm.amount) <= 0) {
+    ElNotification({ title: '转账失败', message: '请输入有效转账金额。', type: 'warning' })
+    return
+  }
+
+  actionLoading.value = true
+  try {
+    const { data } = await http.post('/billing/transfers/', {
+      to_username: transferForm.to_username.trim(),
+      amount: transferForm.amount,
+      remark: transferForm.remark,
+    })
+    ElNotification({
+      title: '转账成功',
+      message: `转账单号：${data.transfer_no}，当前余额：¥${formatMoney(data.balance)}`,
+      type: 'success',
+    })
+    transferForm.to_username = ''
+    transferForm.amount = null
+    transferForm.remark = ''
+    await Promise.all([loadDashboard(), loadWalletLogs()])
+  } catch (_error) {
   } finally {
     actionLoading.value = false
   }
@@ -388,15 +436,42 @@ onMounted(async () => {
                   </el-card>
 
                   <el-card class="section-card" shadow="never">
+                    <h3 class="section-title">同学转账</h3>
+                    <el-form label-position="top" @submit.prevent>
+                      <el-form-item label="收款方用户名">
+                        <el-input v-model="transferForm.to_username" placeholder="请输入对方登录用户名" clearable />
+                      </el-form-item>
+                      <el-form-item label="转账金额（元）">
+                        <el-input-number v-model="transferForm.amount" :min="0.01" :precision="2" :step="10" style="width: 100%" />
+                      </el-form-item>
+                      <el-form-item label="转账备注">
+                        <el-input v-model="transferForm.remark" placeholder="请输入转账备注（可选）" />
+                      </el-form-item>
+                      <el-button type="success" :loading="actionLoading" style="width: 100%" @click="submitTransfer">确认转账</el-button>
+                    </el-form>
+                  </el-card>
+
+                  <el-card class="section-card" shadow="never" style="grid-column: 1 / -1">
                     <h3 class="section-title">余额变动日志</h3>
-                    <el-table :data="walletLogs.slice(0, 8)" stripe border empty-text="暂无余额日志">
+                    <el-table :data="walletLogs.slice(0, 12)" stripe border empty-text="暂无余额日志">
                       <el-table-column label="时间" min-width="165">
                         <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
                       </el-table-column>
-                      <el-table-column prop="change_type" label="类型" min-width="100" />
-                      <el-table-column label="变动" min-width="110">
-                        <template #default="{ row }">{{ formatMoney(row.amount_delta) }}</template>
+                      <el-table-column label="类型" min-width="110">
+                        <template #default="{ row }">{{ changeTypeMap[row.change_type] || row.change_type }}</template>
                       </el-table-column>
+                      <el-table-column label="变动金额" min-width="110">
+                        <template #default="{ row }">
+                          <span :style="{ color: Number(row.amount_delta) >= 0 ? '#67c23a' : '#f56c6c' }">
+                            {{ Number(row.amount_delta) >= 0 ? '+' : '' }}{{ formatMoney(row.amount_delta) }}
+                          </span>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="变动后余额" min-width="120">
+                        <template #default="{ row }">¥ {{ formatMoney(row.balance_after) }}</template>
+                      </el-table-column>
+                      <el-table-column prop="related_order_no" label="关联单号" min-width="190" show-overflow-tooltip />
+                      <el-table-column prop="remark" label="备注" min-width="180" show-overflow-tooltip />
                     </el-table>
                   </el-card>
                 </div>
