@@ -7,6 +7,7 @@ from billing.views import (
     RechargeListCreateAPIView,
     RechargeOrderListCreateAPIView,
     RechargeOrderReviewAPIView,
+    TransferAPIView,
     WalletActionAPIView,
     WalletLogListAPIView,
 )
@@ -20,4 +21,5 @@ urlpatterns = [
     path('consumptions/stats/', ConsumptionStatsAPIView.as_view(), name='consumptions-stats'),
     path('wallets/<int:user_id>/action/', WalletActionAPIView.as_view(), name='wallet-action'),
     path('wallet-logs/', WalletLogListAPIView.as_view(), name='wallet-logs'),
+    path('transfers/', TransferAPIView.as_view(), name='transfers'),
 ]

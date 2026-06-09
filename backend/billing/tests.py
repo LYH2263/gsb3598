@@ -75,6 +75,85 @@ class BillingFlowTests(TestCase):
         self.assertIn('账户已冻结', str(response.json()))
 
 
+class TransferTests(TestCase):
+    def setUp(self):
+        self.student_a = User.objects.create_user(username='stu_a', password='Pass@12345678')
+        Profile.objects.create(user=self.student_a, role=Profile.ROLE_STUDENT, student_id='20260010', phone='13800000010')
+        Wallet.objects.create(user=self.student_a, balance=Decimal('100.00'))
+
+        self.student_b = User.objects.create_user(username='stu_b', password='Pass@12345678')
+        Profile.objects.create(user=self.student_b, role=Profile.ROLE_STUDENT, student_id='20260011', phone='13800000011')
+        Wallet.objects.create(user=self.student_b, balance=Decimal('20.00'))
+
+        self.client_a = APIClient()
+        self.client_a.force_authenticate(self.student_a)
+
+    def _post_transfer(self, payload):
+        return self.client_a.post('/api/billing/transfers/', payload, format='json')
+
+    def test_transfer_success_updates_both_wallets_and_logs(self):
+        response = self._post_transfer({'to_username': 'stu_b', 'amount': '50.00', 'remark': '请你喝奶茶'})
+        self.assertEqual(response.status_code, 201, response.content)
+        body = response.json()
+        transfer_no = body['transfer_no']
+        self.assertTrue(transfer_no.startswith('TR'))
+
+        self.student_a.wallet.refresh_from_db()
+        self.student_b.wallet.refresh_from_db()
+        self.assertEqual(self.student_a.wallet.balance, Decimal('50.00'))
+        self.assertEqual(self.student_b.wallet.balance, Decimal('70.00'))
+
+        out_log = BalanceChangeLog.objects.get(user=self.student_a, change_type=BalanceChangeLog.TYPE_TRANSFER_OUT)
+        in_log = BalanceChangeLog.objects.get(user=self.student_b, change_type=BalanceChangeLog.TYPE_TRANSFER_IN)
+        self.assertEqual(out_log.related_order_no, transfer_no)
+        self.assertEqual(in_log.related_order_no, transfer_no)
+        self.assertEqual(out_log.amount_delta, Decimal('-50.00'))
+        self.assertEqual(in_log.amount_delta, Decimal('50.00'))
+
+    def test_transfer_to_self_rejected(self):
+        response = self._post_transfer({'to_username': 'stu_a', 'amount': '10.00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('不能向自己转账', str(response.json()))
+        self.student_a.wallet.refresh_from_db()
+        self.assertEqual(self.student_a.wallet.balance, Decimal('100.00'))
+
+    def test_transfer_to_unknown_user_rejected(self):
+        response = self._post_transfer({'to_username': 'ghost', 'amount': '10.00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('收款人不存在', str(response.json()))
+
+    def test_transfer_exceeding_balance_rejected(self):
+        response = self._post_transfer({'to_username': 'stu_b', 'amount': '999.00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('余额不足', str(response.json()))
+        self.student_a.wallet.refresh_from_db()
+        self.student_b.wallet.refresh_from_db()
+        self.assertEqual(self.student_a.wallet.balance, Decimal('100.00'))
+        self.assertEqual(self.student_b.wallet.balance, Decimal('20.00'))
+
+    def test_transfer_when_receiver_frozen_rejected(self):
+        LedgerService.freeze_wallet(self.student_b, operator='admin', reason='风控')
+        response = self._post_transfer({'to_username': 'stu_b', 'amount': '10.00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('对方账户已冻结', str(response.json()))
+        self.student_a.wallet.refresh_from_db()
+        self.assertEqual(self.student_a.wallet.balance, Decimal('100.00'))
+
+    def test_transfer_when_sender_frozen_rejected(self):
+        LedgerService.freeze_wallet(self.student_a, operator='admin', reason='风控')
+        response = self._post_transfer({'to_username': 'stu_b', 'amount': '10.00'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('您的账户已冻结', str(response.json()))
+        self.student_a.wallet.refresh_from_db()
+        # 冻结操作本身写入了一条 freeze 日志，余额仍为 100
+        self.assertEqual(self.student_a.wallet.balance, Decimal('100.00'))
+
+    def test_transfer_amount_must_be_positive(self):
+        response = self._post_transfer({'to_username': 'stu_b', 'amount': '0'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('转账金额必须大于', str(response.json()))
+
+
 class AnnouncementPushTests(TestCase):
     def setUp(self):
         self.client = APIClient()

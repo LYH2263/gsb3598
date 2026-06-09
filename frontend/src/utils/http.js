@@ -39,7 +39,7 @@ http.interceptors.response.use(
       }
     }
 
-    const message = error.response?.data?.detail || '请求失败，请稍后重试。'
+    const message = extractErrorMessage(error.response?.data) || '请求失败，请稍后重试。'
     ElNotification({
       title: '请求异常',
       message,
@@ -49,5 +49,21 @@ http.interceptors.response.use(
     return Promise.reject(error)
   }
 )
+
+function extractErrorMessage(data) {
+  if (!data) return ''
+  if (typeof data === 'string') return data
+  if (data.detail) return data.detail
+  if (Array.isArray(data)) {
+    return data.map(extractErrorMessage).filter(Boolean).join('；')
+  }
+  if (typeof data === 'object') {
+    for (const key of Object.keys(data)) {
+      const msg = extractErrorMessage(data[key])
+      if (msg) return msg
+    }
+  }
+  return ''
+}
 
 export default http
