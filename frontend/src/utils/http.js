@@ -7,6 +7,24 @@ const http = axios.create({
   timeout: 12000,
 })
 
+function extractErrorMessage(data) {
+  const fallback = '请求失败，请稍后重试。'
+  if (!data) return fallback
+  if (typeof data === 'string') return data
+  if (typeof data.detail === 'string') return data.detail
+  // DRF serializes a bare ValidationError('xx') as a top-level list ["xx"]
+  if (Array.isArray(data)) {
+    const first = data.find((item) => typeof item === 'string')
+    if (first) return first
+  }
+  // Field errors: { field: ["msg"] } or { field: "msg" }
+  for (const value of Object.values(data)) {
+    if (typeof value === 'string') return value
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
+  }
+  return fallback
+}
+
 http.interceptors.request.use((config) => {
   const token = getAccessTokenFromStorage()
   if (token) {
@@ -39,7 +57,7 @@ http.interceptors.response.use(
       }
     }
 
-    const message = error.response?.data?.detail || '请求失败，请稍后重试。'
+    const message = extractErrorMessage(error.response?.data)
     ElNotification({
       title: '请求异常',
       message,

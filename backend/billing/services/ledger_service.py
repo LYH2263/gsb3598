@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -21,8 +22,12 @@ class LedgerService:
         return Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
     @staticmethod
-    def _next_order_no() -> str:
-        return f'RC{timezone.now().strftime("%Y%m%d%H%M%S")}{uuid4().hex[:6].upper()}'
+    def _next_order_no(prefix: str = 'RC') -> str:
+        return f'{prefix}{timezone.now().strftime("%Y%m%d%H%M%S")}{uuid4().hex[:6].upper()}'
+
+    @staticmethod
+    def _next_transfer_no() -> str:
+        return LedgerService._next_order_no('TF')
 
     @staticmethod
     def _create_balance_log(
@@ -261,3 +266,81 @@ class LedgerService:
         )
 
         return record
+
+    @staticmethod
+    @transaction.atomic
+    def create_transfer(from_user, to_username: str, amount: Decimal, remark: str = ''):
+        amount = LedgerService._money(amount)
+        if amount <= 0:
+            raise ValidationError('转账金额必须大于 0。')
+
+        if from_user.username == to_username:
+            raise ValidationError('不能向自己转账。')
+
+        to_user = User.objects.filter(username=to_username).first()
+        if to_user is None:
+            raise ValidationError('收款用户不存在。')
+
+        Wallet.objects.get_or_create(user=from_user)
+        Wallet.objects.get_or_create(user=to_user)
+
+        user_ids_ordered = sorted([from_user.id, to_user.id])
+        locked_wallets = {}
+        for uid in user_ids_ordered:
+            locked_wallets[uid] = Wallet.objects.select_for_update().get(user_id=uid)
+
+        from_wallet = locked_wallets[from_user.id]
+        to_wallet = locked_wallets[to_user.id]
+
+        if from_wallet.is_frozen:
+            raise ValidationError('您的账户已冻结，无法转账。')
+        if to_wallet.is_frozen:
+            raise ValidationError('对方账户已冻结，无法收款。')
+
+        if from_wallet.balance < amount:
+            raise ValidationError('余额不足，无法完成转账。')
+
+        transfer_no = LedgerService._next_transfer_no()
+        operator = from_user.username
+
+        from_balance_before = from_wallet.balance
+        from_wallet.balance = LedgerService._money(from_wallet.balance - amount)
+        from_wallet.save(update_fields=['balance', 'updated_at'])
+
+        to_balance_before = to_wallet.balance
+        to_wallet.balance = LedgerService._money(to_wallet.balance + amount)
+        to_wallet.save(update_fields=['balance', 'updated_at'])
+
+        out_remark = f'转账给{to_username}'
+        in_remark = f'收到{from_user.username}转账'
+        if remark:
+            out_remark += f'：{remark}'
+            in_remark += f'：{remark}'
+
+        LedgerService._create_balance_log(
+            wallet=from_wallet,
+            change_type=BalanceChangeLog.TYPE_TRANSFER_OUT,
+            amount_delta=-amount,
+            balance_before=from_balance_before,
+            balance_after=from_wallet.balance,
+            operator=operator,
+            related_order_no=transfer_no,
+            remark=out_remark,
+        )
+
+        LedgerService._create_balance_log(
+            wallet=to_wallet,
+            change_type=BalanceChangeLog.TYPE_TRANSFER_IN,
+            amount_delta=amount,
+            balance_before=to_balance_before,
+            balance_after=to_wallet.balance,
+            operator=operator,
+            related_order_no=transfer_no,
+            remark=in_remark,
+        )
+
+        return {
+            'transfer_no': transfer_no,
+            'from_balance': from_wallet.balance,
+            'to_balance': to_wallet.balance,
+        }

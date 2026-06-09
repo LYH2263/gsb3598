@@ -197,3 +197,24 @@ class ConsumptionCreateSerializer(serializers.Serializer):
 class WalletActionSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=[('freeze', '冻结'), ('unfreeze', '解冻')])
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class TransferCreateSerializer(serializers.Serializer):
+    to_username = serializers.CharField(max_length=150)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    remark = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate_to_username(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError('请输入收款方用户名。')
+        return value
+
+    def create(self, validated_data):
+        request = self.context['request']
+        return LedgerService.create_transfer(
+            from_user=request.user,
+            to_username=validated_data['to_username'],
+            amount=Decimal(validated_data['amount']),
+            remark=validated_data.get('remark', ''),
+        )
