@@ -27,6 +27,12 @@ const orderForm = reactive({
   submit_remark: '',
 })
 
+const transferForm = reactive({
+  to_username: '',
+  amount: null,
+  remark: '',
+})
+
 const orderFilters = reactive({
   status: '',
   user_id: '',
@@ -82,6 +88,16 @@ const orderStatusMap = {
 const categoryMap = {
   water: '水费',
   electricity: '电费',
+}
+
+const changeTypeMap = {
+  recharge: '充值入账',
+  consumption: '消费扣费',
+  freeze: '账户冻结',
+  unfreeze: '账户解冻',
+  adjust: '余额调整',
+  transfer_out: '转账转出',
+  transfer_in: '转账转入',
 }
 
 function formatMoney(value) {
@@ -144,6 +160,43 @@ async function submitRechargeOrder() {
     orderForm.amount = null
     orderForm.submit_remark = ''
     await Promise.all([loadOrders(), loadDashboard(), loadNotifications()])
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function submitTransfer() {
+  const username = (transferForm.to_username || '').trim()
+  const amount = Number(transferForm.amount ?? 0)
+  if (!username) {
+    ElNotification({ title: '转账失败', message: '请填写收款人用户名。', type: 'warning' })
+    return
+  }
+  if (!amount || amount <= 0) {
+    ElNotification({ title: '转账失败', message: '请输入大于 0 的转账金额。', type: 'warning' })
+    return
+  }
+  if (username === authStore.user?.username) {
+    ElNotification({ title: '转账失败', message: '不能向自己转账。', type: 'warning' })
+    return
+  }
+
+  actionLoading.value = true
+  try {
+    const { data } = await http.post('/billing/transfers/', {
+      to_username: username,
+      amount: amount.toFixed(2),
+      remark: transferForm.remark || '',
+    })
+    ElNotification({
+      title: '转账成功',
+      message: `单号 ${data.transfer_no}，本次转出 ¥${formatMoney(data.amount)}。`,
+      type: 'success',
+    })
+    transferForm.to_username = ''
+    transferForm.amount = null
+    transferForm.remark = ''
+    await Promise.all([loadDashboard(), loadWalletLogs(), loadNotifications()])
   } finally {
     actionLoading.value = false
   }
@@ -388,14 +441,35 @@ onMounted(async () => {
                   </el-card>
 
                   <el-card class="section-card" shadow="never">
+                    <h3 class="section-title">向同学转账</h3>
+                    <el-form label-position="top" @submit.prevent>
+                      <el-form-item label="收款人用户名">
+                        <el-input v-model="transferForm.to_username" placeholder="请输入对方用户名" clearable />
+                      </el-form-item>
+                      <el-form-item label="转账金额（元）">
+                        <el-input-number v-model="transferForm.amount" :min="0" :precision="2" :step="1" style="width: 100%" />
+                      </el-form-item>
+                      <el-form-item label="备注">
+                        <el-input v-model="transferForm.remark" placeholder="请输入转账备注（可选）" />
+                      </el-form-item>
+                      <el-button type="primary" :loading="actionLoading" style="width: 100%" @click="submitTransfer">立即转账</el-button>
+                    </el-form>
+                  </el-card>
+
+                  <el-card class="section-card" shadow="never">
                     <h3 class="section-title">余额变动日志</h3>
                     <el-table :data="walletLogs.slice(0, 8)" stripe border empty-text="暂无余额日志">
                       <el-table-column label="时间" min-width="165">
                         <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
                       </el-table-column>
-                      <el-table-column prop="change_type" label="类型" min-width="100" />
+                      <el-table-column label="类型" min-width="110">
+                        <template #default="{ row }">{{ changeTypeMap[row.change_type] || row.change_type }}</template>
+                      </el-table-column>
                       <el-table-column label="变动" min-width="110">
                         <template #default="{ row }">{{ formatMoney(row.amount_delta) }}</template>
+                      </el-table-column>
+                      <el-table-column label="单号" min-width="180" show-overflow-tooltip>
+                        <template #default="{ row }">{{ row.related_order_no || '--' }}</template>
                       </el-table-column>
                     </el-table>
                   </el-card>

@@ -197,3 +197,36 @@ class ConsumptionCreateSerializer(serializers.Serializer):
 class WalletActionSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=[('freeze', '冻结'), ('unfreeze', '解冻')])
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class TransferCreateSerializer(serializers.Serializer):
+    to_username = serializers.CharField(max_length=150)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2)
+    remark = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate_to_username(self, value):
+        value = (value or '').strip()
+        if not value:
+            raise serializers.ValidationError('请填写收款人用户名。')
+        return value
+
+    def validate_amount(self, value):
+        if value is None or Decimal(value) <= 0:
+            raise serializers.ValidationError('转账金额必须大于 0。')
+        return value
+
+    def validate(self, attrs):
+        request = self.context['request']
+        to_username = attrs['to_username']
+
+        if to_username == request.user.username:
+            raise serializers.ValidationError({'to_username': '不能向自己转账。'})
+
+        target_user = User.objects.filter(username=to_username).first()
+        if target_user is None:
+            raise serializers.ValidationError({'to_username': '收款人不存在。'})
+        if not target_user.is_active:
+            raise serializers.ValidationError({'to_username': '收款人账号已停用。'})
+
+        attrs['to_user'] = target_user
+        return attrs
